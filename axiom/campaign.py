@@ -7,7 +7,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
-from .algorithms import STRATEGIES
+from .algorithms import STRATEGIES, sat_fixtures, coefficient_fixtures, polynomial_fixtures, plain
 from .store import canonical, digest
 
 FIELDS = {'schema_version','name','strategies','seeds','attempt_timeout_seconds','campaign_timeout_seconds'}
@@ -53,6 +53,36 @@ def preview(plan):
     return body|{'approval_digest':digest(canonical(body))}
 
 
+def validate_worker_result(result, strategy, seed):
+    """Reject incomplete or internally inconsistent fixture worker responses."""
+    fields={'verdict','passed','total','candidate_units','oracle_units','counterexample','description','work_units'}
+    if not isinstance(result,dict) or set(result)!=fields:
+        raise ValueError('invalid worker result fields')
+    for key in ('passed','total','candidate_units','oracle_units'):
+        if type(result[key]) is not int or result[key]<0:
+            raise ValueError('invalid worker result count')
+    if result['total']<1 or result['passed']>result['total']:
+        raise ValueError('invalid worker coverage')
+    kind,description,_=STRATEGIES[strategy]
+    fixtures={'sat':sat_fixtures,'coefficient':coefficient_fixtures,'polynomial':polynomial_fixtures}[kind](seed)
+    if result['total']!=len(fixtures) or result['description']!=description:
+        raise ValueError('worker result scope mismatch')
+    if not all(isinstance(result[key],str) and result[key] for key in ('description','work_units')):
+        raise ValueError('invalid worker metadata')
+    if result['verdict']=='finite_pass':
+        if result['passed']!=result['total'] or result['counterexample'] is not None:
+            raise ValueError('inconsistent finite pass')
+    elif result['verdict']=='counterexample':
+        example=result['counterexample']
+        if result['passed']>=result['total'] or not isinstance(example,dict) or set(example)!={'input','expected','actual'} or not isinstance(example['expected'],str) or not isinstance(example['actual'],str) or example['expected']==example['actual']:
+            raise ValueError('invalid counterexample')
+        if example['input']!=plain(fixtures[result['passed']]):
+            raise ValueError('counterexample fixture mismatch')
+    else:
+        raise ValueError('unexpected worker verdict')
+    return result
+
+
 def run(ledger,plan,approved):
     spec=preview(plan)
     if not hmac.compare_digest(spec['approval_digest'],approved):
@@ -73,11 +103,9 @@ def run(ledger,plan,approved):
                 ledger.append('attempt.started',data)
                 try:
                     proc=subprocess.run([sys.executable,'-m','axiom.worker',strategy,str(seed)],capture_output=True,text=True,check=True,timeout=min(remaining,plan['attempt_timeout_seconds']))
-                    result=json.loads(proc.stdout)
+                    result=validate_worker_result(json.loads(proc.stdout),strategy,seed)
                     if source_digest()!=spec['source_sha256']: raise ValueError('source changed during attempt')
-                    if result['verdict'] not in ('finite_pass','counterexample'): raise ValueError('unexpected worker verdict')
                     ledger.append('attempt.verified',data|{'elapsed_ns':time.perf_counter_ns()-start,'result':result})
-                    print(aid,strategy,seed,result['verdict'],f"{result['passed']}/{result['total']}",flush=True)
                     done+=1
                 except subprocess.TimeoutExpired:
                     ledger.append('attempt.failed',data|{'error':'timeout'}); failures+=1; reason='attempt_timeout'; break
@@ -85,6 +113,9 @@ def run(ledger,plan,approved):
                     ledger.append('attempt.failed',data|{'error':'worker_error'}); failures+=1; reason='worker_error'; break
                 except KeyboardInterrupt:
                     ledger.append('attempt.failed',data|{'error':'cancelled'}); failures+=1; raise
+                # Reporting happens after the attempt has reached a terminal state.
+                # A broken output stream must not record a second terminal event.
+                print(aid,strategy,seed,result['verdict'],f"{result['passed']}/{result['total']}",flush=True)
             if reason!='completed': break
     except KeyboardInterrupt:
         reason='cancelled'
