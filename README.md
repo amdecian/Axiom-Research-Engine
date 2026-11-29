@@ -48,8 +48,17 @@ Python 3.11 or later; no third-party runtime dependencies. Run from the reposito
 python scripts/hosted.py --profile quick
 python scripts/hosted.py --profile loop-replay
 python scripts/hosted.py --profile portal-check
+python scripts/qualify_historical_bootstrap.py
+python scripts/qualify_release.py
 python scripts/backlog.py
 ```
+
+The historical bootstrap command requires Git and the original public commit in
+the local object database. It replays the original approved source in a temporary
+directory; it does not qualify the current checkout. Run the current quick and
+loop-replay profiles separately. A shallow clone may need that commit fetched.
+The release command runs both the historical check and current offline profiles
+on the local platform; release review and other platforms remain separate.
 
 [Recorded cross-platform core qualification](https://github.com/amdecian/Axiom-Research-Engine/actions/runs/46065480354) passed on Windows, macOS, Linux x64 and Linux ARM64. See [Actions](https://github.com/amdecian/Axiom-Research-Engine/actions) for current results rather than treating a historic run as the status of the latest commit.
 

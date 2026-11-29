@@ -38,6 +38,28 @@ class CampaignTests(unittest.TestCase):
         with patch('axiom.campaign.subprocess.run',side_effect=subprocess.CalledProcessError(1,'worker')):
             r=campaign.run(self.ledger,self.plan,campaign.preview(self.plan)['approval_digest'])
         self.assertEqual(r['reason'],'worker_error')
+    def test_malformed_worker_result_is_not_verified(self):
+        result=subprocess.CompletedProcess('worker',0,stdout='{"verdict":"finite_pass"}',stderr='')
+        with patch('axiom.campaign.subprocess.run',return_value=result):
+            r=campaign.run(self.ledger,self.plan,campaign.preview(self.plan)['approval_digest'])
+        self.assertEqual(r['reason'],'worker_error')
+        self.assertEqual([e['kind'] for e in self.ledger.events()],['campaign.started','attempt.started','attempt.failed','campaign.stopped'])
+        self.assertEqual(self.ledger.snapshot()['attempts'],[])
+        self.assertTrue(self.ledger.validate())
+    def test_inconsistent_worker_results_rejected(self):
+        valid={'verdict':'finite_pass','passed':80,'total':80,'candidate_units':1,'oracle_units':1,'counterexample':None,'description':'Unit propagation and disconnected component counting','work_units':'units'}
+        for change in ({'passed':1},{'total':True},{'passed':2,'total':2},{'description':'wrong'},{'counterexample':{}},{'verdict':'counterexample'},{'extra':1}):
+            with self.subTest(change=change),self.assertRaises(ValueError):
+                campaign.validate_worker_result(valid|change,'sat.components',77)
+    def test_reporting_failure_does_not_duplicate_terminal_event(self):
+        approval=campaign.preview(self.plan)['approval_digest']
+        with patch('builtins.print',side_effect=BrokenPipeError),self.assertRaises(BrokenPipeError):
+            campaign.run(self.ledger,self.plan,approval)
+        events=self.ledger.events()
+        self.assertEqual([e['kind'] for e in events],['campaign.started','attempt.started','attempt.verified','campaign.stopped'])
+        self.assertEqual(events[-1]['payload']['verified_attempts'],1)
+        self.assertEqual(events[-1]['payload']['reason'],'controller_error')
+        self.assertTrue(self.ledger.validate())
     def test_negative_control(self):
         p=self.plan|{'strategies':['coef.omit_h']}; r=campaign.run(self.ledger,p,campaign.preview(p)['approval_digest'])
         self.assertEqual(r['reason'],'completed'); self.assertEqual(self.ledger.snapshot()['attempts'][0]['result']['verdict'],'counterexample')
